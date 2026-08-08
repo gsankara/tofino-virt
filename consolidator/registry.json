@@ -1,0 +1,23 @@
+{
+  "program": "consolidated",
+  "p4": "/home/cc/p4-virt/consolidator/consolidated.p4",
+  "arch": "tna",
+  "namespaces": {
+    "alpha": {
+      "pipe": 0,
+      "src": "users/alpha.p4"
+    },
+    "beta": {
+      "pipe": 1,
+      "src": "users/beta.p4"
+    },
+    "gamma": {
+      "pipe": 2,
+      "src": "users/gamma.p4"
+    },
+    "delta": {
+      "pipe": 3,
+      "src": "users/delta.p4"
+    }
+  }
+}

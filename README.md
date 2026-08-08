@@ -1,5 +1,7 @@
 # tofino-virt
 
+> **Using the tools?** See [`consolidator/README.md`](consolidator/README.md) for environment-agnostic install + usage of the **consolidator** and the per-pipe **`vsh`** shell (runs on any host with a Tofino SDE; Coder is just one sample environment).
+
 Coder workspace + experiment for **multi-user virtualization of an Intel Tofino 1
 switch** (up to 4 users, one hardware pipe each) using a single consolidated P4
 program with per-pipe `Pipeline()` instances. Builds and validates against the
