@@ -25,11 +25,13 @@ cannot rebind their pipe). A <table> not present in the namespace is REJECTED.
 
 REPL:  vsh <ns> repl        (simple interactive loop over the commands above)
 """
-import json, os, re, sys, tempfile, pexpect
+import json, os, re, sys, tempfile, shutil, time, pexpect
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SDE_ENV = ("source /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh; "
            "export NIX_REMOTE=daemon; ")
+SDE_ENV_BIN = os.environ.get(
+    "VSH_SDE_ENV_BIN", "/nix/var/nix/profiles/default/bin/sde-env-9.13.3")
 
 
 def load_registry(path=None):
@@ -186,8 +188,15 @@ def run_on_device(script_text):
     fd, path = tempfile.mkstemp(prefix="vsh_", suffix=".py", dir="/tmp")
     with os.fdopen(fd, "w") as f:
         f.write(script_text)
-    cmd = SDE_ENV + ("sde-env-9.13.4 --platform=model --command "
-                     "'run_bfshell.sh -b %s -d 0'" % path)
+    bfshell = shutil.which("run_bfshell.sh")
+    if bfshell:
+        cmd = "'%s' --no-status-srv -b '%s' -d 0" % (bfshell, path)
+    else:
+        platform = os.environ.get("VSH_PLATFORM", "model").strip().lower()
+        platform_arg = " --platform=model" if platform == "model" else ""
+        cmd = SDE_ENV + ("'%s'%s --command "
+                         "'run_bfshell.sh --no-status-srv -b %s -d 0'"
+                         % (SDE_ENV_BIN, platform_arg, path))
     child = pexpect.spawn("/bin/bash", ["-lc", cmd], timeout=180,
                           encoding="utf-8", codec_errors="replace")
     try:
@@ -199,6 +208,9 @@ def run_on_device(script_text):
         child.close(force=True)
     except Exception:
         pass
+    # Hardware run_bfshell may fork bfshell and return before the batch file is opened.
+    # Keep the file alive briefly to avoid a delete-before-open race.
+    time.sleep(2)
     try:
         os.unlink(path)
     except OSError:

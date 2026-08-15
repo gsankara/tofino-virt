@@ -39,3 +39,6 @@ needs to ingest arbitrary user programs.
 ## 4. Hot-reload workflow
 Chip-wide recompile+reload on any user's program change (ms-scale, acceptable)
 with advance CLI notification to other active users — designed but not built.
+
+## STAR ASIC checkpoint (2026-08-15)
+See `consolidator/STAR_HARDWARE_EVALUATION.md`. Two-pipe compilation and switchd device initialization pass. Cold reload is 12.343 s; compile + reload is approximately 25 s. Final VSH batch invocation and physical-port dataplane validation remain open.

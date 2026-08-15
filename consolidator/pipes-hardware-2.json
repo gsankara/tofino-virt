@@ -1,0 +1,4 @@
+[
+  {"name": "alpha", "src": "users/alpha.p4", "pipe": 0},
+  {"name": "beta",  "src": "users/beta.p4",  "pipe": 1}
+]
