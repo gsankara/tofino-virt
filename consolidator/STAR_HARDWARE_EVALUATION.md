@@ -54,3 +54,17 @@ Fast-reconfiguration mean: **10.110 s**. Against the comparable cold baseline of
 Validation evidence: both fast-reconfiguration trials reported one initialized ASIC device and status port 7777 open. A stronger BFRT namespace query could not be captured because this SDE package's non-interactive `run_bfshell.sh -b` path did not execute/return the batch result under the LoomAI SSH wrapper; that remains an open validation item. Therefore fast reconfiguration is validated for device/control-service readiness, but table-state preservation and dataplane continuity are not yet proven.
 
 Terminology: the cold baseline is a **cold switchd/P4 reload**, not a host reboot. A host reboot is unnecessary for binary reload and was not performed.
+
+## Dataplane reload measurement preparation (2026-08-15)
+
+Implemented `bfshell_controller.py`: a stateful Python `subprocess.Popen` controller that reads BF shell stdout until prompts, sends commands through stdin, enters `ucli`/`bf-sde.pm>`, and exits the PM sub-prompt and BF shell cleanly. It is launched through FABlib `node.execute()`; BF shell initialization is outside the intended dataplane timing window.
+
+FABlib topology discovery:
+- vm1 experiment NIC: `enp7s0`, MAC `26:7a:45:f2:5c:a3`
+- vm2 experiment NIC: `enp7s0`, MAC `26:84:05:67:90:e7`
+- p1 advertised switch port: `HundredGigE0/0/0/11`
+- p2 advertised switch port: `HundredGigE0/0/0/64/1`
+
+The SKU map shows device port 64 at connector `33/0`; recirculation ports are 68-71. Candidate ports `11/0` and `33/0` were configured at 100G (RS and NONE as supported), enabled, and tested with AN/KR both automatic and disabled. Both remained `OPR=DWN` with zero RX/TX frames (`11/0 RDY=NO`; `33/0 RDY=YES`).
+
+Result: reload-induced dataplane latency/packet loss is **not yet measurable**, because no pre-reload dataplane baseline exists. Reporting ping loss now would incorrectly attribute the physical-link outage to P4 configuration load. Resolve the FABRIC P4 switch-port cross-connect/mapping first, then configure VM dataplane IPs, establish forwarding, start a high-rate timestamped probe, and trigger cold/fast reload after BFRT initialization has completed.
