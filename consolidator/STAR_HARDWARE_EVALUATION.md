@@ -35,3 +35,22 @@ python3 vsh.py alpha dump ipv4_fwd   # expected VSH_DENY
 ```
 
 Then configure physical ports and run dataplane traffic between `vm1` and `vm2`; control-plane initialization is proven, dataplane forwarding is not yet proven.
+
+## Reload downtime experiment (2026-08-15)
+
+Scope: process-level `bf_switchd` reload of the already compiled binary. No P4 compilation, host reboot, or kernel-driver reload was included.
+
+Readiness gate: launch timestamp to switchd log `initialized 1 devices`; status port 7777 also had to accept a TCP connection.
+
+| mode | trial | ready | elapsed |
+|---|---:|---:|---:|
+| cold | original log-derived baseline | yes | 12.343 s (config-processing to ready; not launch-to-ready) |
+| cold | comparable launch-to-ready | yes | 17.243 s |
+| fastreconfig | 1 | yes | 10.209 s |
+| fastreconfig | 2 | yes | 10.011 s |
+
+Fast-reconfiguration mean: **10.110 s**. Against the comparable cold baseline of **17.243 s**, this saves **7.133 s (41.4%)**.
+
+Validation evidence: both fast-reconfiguration trials reported one initialized ASIC device and status port 7777 open. A stronger BFRT namespace query could not be captured because this SDE package's non-interactive `run_bfshell.sh -b` path did not execute/return the batch result under the LoomAI SSH wrapper; that remains an open validation item. Therefore fast reconfiguration is validated for device/control-service readiness, but table-state preservation and dataplane continuity are not yet proven.
+
+Terminology: the cold baseline is a **cold switchd/P4 reload**, not a host reboot. A host reboot is unnecessary for binary reload and was not performed.
