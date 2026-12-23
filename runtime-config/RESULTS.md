@@ -175,3 +175,49 @@ change renumbers *another* tenant's tables, `consolidator/consolidate.py` built 
 
 Each tenant pipeline has its own `context.json` and handle space, so **one tenant's rebuild does not renumber
 another tenant's tables**. The remaining risk is a tenant's own edit renumbering its own tables (`alpha_v2`, §7).
+
+## 9. Real traffic through FABRIC VMs
+
+Verified 2026-12-23 on FABRIC beta, slice `p4-virt`, using `renc-p4` (RENC, Wedge100BF-32X), `vm-lbnl` (LBNL), and `vm-uky` (UKY); no RENC VMs. Each VM uses a NIC_Basic (`enp7s0`) on its own L2STS: `net-lbnl` → `p1`, `net-uky` → `p2`. Tenant A is a reflector P4 program on pipe 1 that swaps MACs and returns traffic through the ingress port. On UKY, `vmloop.py` sends sequence-numbered AF_PACKET traffic at 3,000 pps for 40 s; the switch change starts at approximately 6 s.
+
+### Port mapping and link checks
+
+Mapping verified with `$PORT_HDL_INFO` and traffic:
+
+| Connector | Dev port | Pipe | Link | FABlib name |
+|---|---:|---:|---|---|
+| 1 | 128 | 1 | Up, 100G, FEC NONE | `p1` (`net-lbnl`), inferred: LBNL circuit carries no frames |
+| 2 | 136 | 1 | Up, 100G, FEC NONE | `p2` (`net-uky`); UKY frames verified |
+| 9 | 60 | 0 | Up, 100G, FEC NONE | Not addressable; FABlib lists only `p1`–`p8` |
+
+- Only connectors 1, 2, and 9 have link. RS FEC does not come up.
+- UKY works bidirectionally: reflector test returned 100/100 frames.
+- LBNL is dead bidirectionally: VM NIC `rx_packets` remains 0 since boot; VM frames reach no switch port, and switch transmissions toward connector 1 are counted but never arrive.
+- Both L2STS slivers report `Active`, without errors.
+- Baseline: zero loss at 1,000 and 3,000 pps; RTT 21.3 ms. Loss at 10,000 pps was caused by the Python receiver, not the path.
+
+### Results
+
+| Run | Layout | Change | Control-plane time | Tenant-A packets lost / gap | Outcome |
+|---|---|---|---|---|---|
+| L1 | Approach 2: alpha on pipe 0, reflector on pipe 1 | FAST push; restore tried RS FEC first | 3.47 s | 22,064 / ≥7.35 s (to end of 25 s window) | Restore slowed by RS FEC attempts; not recovered in-window |
+| L1b | Approach 2: alpha on pipe 0, reflector on pipe 1 | FAST push changing only pipe 0 | 3.57 s | 31,695 / 10.57 s | Push deleted all port configuration device-wide; serial port bring-up took ~5 s per port |
+| L2 | Approach 1: one reflector program on both pipes | HITLESS → `reflector_v2` (adds one table); ports re-added after END | 3.70 s; swap OK | 66,973 (55.8% of run) / gap through run end | Port RX counted, TX 0; FAST reload restored forwarding (9,000/9,000) |
+| L2b | Approach 1: one reflector program on both pipes | HITLESS → `reflector_v2`; ports replayed inside HA window (`PORT_REPLAY`) | 3.89 s; swap OK | 54.8% of run lost / gap through run end | Ports up, but forwarding never resumed |
+| L2c | Approach 1: one reflector program on both pipes | HITLESS, same program (`reflector` → `reflector`); ports replayed inside HA window | 3.77 s | 0/120,000 / no gap | Hitless same-program restart |
+
+### Revised conclusion
+
+These conclusions supersede earlier conclusions where they conflict:
+
+- **Neither approach provides a hitless P4 program change on SDE 9.13.3.**
+- Hitless HA is truly hitless only for a **same-program restart** in these tests.
+- Approach 2's FAST push causes a **~10 s outage for other tenants here**, including port bring-up, even when changing only the other pipe.
+- Approach 1's advantage reduces to **state carry-over in the control plane plus independent tenant handles**; a successful HA swap does not ensure forwarding resumes, consistent with the pktgen observation in section 7.
+- Hitless program changes would require a **newer SDE or vendor fix**.
+
+### Still open
+
+- Resolve the bidirectional LBNL circuit fault on FABRIC beta.
+- Attach a third VM: connector 9 is linked, but `p9` is not addressable through FABlib.
+- Repeat program-change tests on a newer SDE.

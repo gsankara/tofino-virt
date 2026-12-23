@@ -305,6 +305,28 @@ def replay_entries(programs, state, errors, pipes_of=None):
     return counts
 
 
+def replay_ports(prog, spec, errors):
+    """Re-add front-panel ports inside the HA window: PORT_REPLAY="128,136,60" (100G, no FEC)."""
+    added = 0
+    c = None
+    try:
+        c, info = bound(prog)
+        port = info.table_get("$PORT"); tgt = gc.Target(device_id=0, pipe_id=0xffff)
+        for dp in [int(x) for x in spec.split(",") if x]:
+            try:
+                port.entry_add(tgt, [port.make_key([gc.KeyTuple("$DEV_PORT", dp)])],
+                               [port.make_data([gc.DataTuple("$SPEED", str_val="BF_SPEED_100G"),
+                                                gc.DataTuple("$FEC", str_val="BF_FEC_TYP_NONE"),
+                                                gc.DataTuple("$PORT_ENABLE", bool_val=True)])])
+                added += 1
+            except Exception as e:
+                errors.append(error_record("B", "port_add", e, dev_port=dp))
+    finally:
+        if c is not None:
+            c.tear_down_stream()
+    return added
+
+
 def end_only(mode="hitless"):
     dm = {"fast": pb.SetForwardingPipelineConfigRequest.FAST_RECONFIG,
           "hitless": pb.SetForwardingPipelineConfigRequest.HITLESS}[mode]
@@ -371,6 +393,8 @@ def swap(specs, mode="hitless", replay="yes", end="end", target="all"):
                 before = len(errors)
                 counts = replay_entries(programs, read_state(), errors,
                                         dict(parsed) if target == "pipe" else None)
+                if os.environ.get("PORT_REPLAY"):
+                    counts["ports"] = replay_ports(programs[0], os.environ["PORT_REPLAY"], errors)
                 results["B"] = "OK" if len(errors) == before else "WITH-ERRORS"
         except Exception as e:
             results["B"] = "FAIL"

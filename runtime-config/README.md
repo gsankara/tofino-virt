@@ -16,6 +16,8 @@
 - **Consolidated tenant handle spaces are independent:** each tenant pipeline has its own `context.json`; changing only one tenant left the other tenant’s handles unchanged. A tenant’s own edit can still renumber its tables.
 - Dataplane testing found a multi-second outage for the unchanged tenant during a split-pipe FAST push. Forwarding occurred during a successful single-program hitless swap, but continuous and post-swap forwarding remain unverified.
 
+- **Real traffic through FABRIC VMs (§9):** a FAST push changing only pipe 0 cost the pipe-1 tenant a **10.6 s** outage (the push also deletes all port configuration). A hitless upgrade that **changes** the program leaves the dataplane not forwarding until a FAST reload. A hitless **same-program** restart lost **0 of 120,000** packets. **Neither approach gives a hitless program change on SDE 9.13.3.**
+
 See [RESULTS.md](RESULTS.md) for measurements, experiments, and limitations.
 
 ## Requirements
@@ -127,12 +129,20 @@ runtime-config/
 │   ├── build.sh         # Standalone program builds
 │   ├── fpc.py           # Configuration, entries, and replay
 │   ├── dp.py            # Dataplane continuity experiments
-│   └── handles.py       # Handle inspection
+│   ├── handles.py       # Handle inspection
+│   ├── ports.py         # Bring up front-panel ports ($PORT), skip ports already up
+│   ├── portstat.py      # Per-port RX/TX counters
+│   ├── portscan.py      # Add all connectors, list those with link
+│   ├── ctl.py           # pktgen off, l2 port, IPv4 routes
+│   ├── vmloop.py        # VM-side sequenced sender + receiver (loss/gap/RTT)
+│   └── loopexp.sh       # Loop run with a switch-side change fired mid-run
 ├── p4/
 │   ├── alpha.p4
 │   ├── alpha_v2.p4
 │   ├── alpha_v2b.p4
 │   ├── beta.p4
-│   └── beta_v2.p4
+│   ├── beta_v2.p4
+│   ├── reflector.p4     # Link/continuity test: swap MACs, hairpin
+│   └── reflector_v2.p4
 └── cons/                # Consolidated handle-test manifests
 ```
