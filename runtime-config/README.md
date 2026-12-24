@@ -106,7 +106,7 @@ Manifest-driven loader: one JSON per tenant in `~/p4-virt/run/tenants/` (`name`,
 | `remove <name>` | Remove one tenant, then push the rest |
 | `gen-entries <out> ...` | Generate N exact-match entries for testing |
 
-Multicast (PRE) state is also wiped by FAST and is not yet re-added.
+Multicast (PRE) state is also wiped by FAST. Add a `multicast` field (`nodes`: `node_id`, `rid`, `dev_ports`; `groups`: `mgid`, `nodes`) and the loader re-adds it inside the window. Node IDs and MGIDs must be unique across tenants, and a tenant may replicate only to its own pipes. Mirror and TM state are not yet handled.
 
 ### `dp.py`
 
