@@ -106,7 +106,17 @@ Manifest-driven loader: one JSON per tenant in `~/p4-virt/run/tenants/` (`name`,
 | `remove <name>` | Remove one tenant, then push the rest |
 | `gen-entries <out> ...` | Generate N exact-match entries for testing |
 
-Multicast (PRE) state is also wiped by FAST. Add a `multicast` field (`nodes`: `node_id`, `rid`, `dev_ports`; `groups`: `mgid`, `nodes`) and the loader re-adds it inside the window. Node IDs and MGIDs must be unique across tenants, and a tenant may replicate only to its own pipes. Mirror and TM state are not yet handled.
+Multicast (PRE) state is also wiped by FAST. Add a `multicast` field (`nodes`: `node_id`, `rid`, `dev_ports`; `groups`: `mgid`, `nodes`) and the loader re-adds it inside the window. Node IDs and MGIDs must be unique across tenants, and a tenant may replicate only to its own pipes. Mirror sessions and TM settings are wiped too. Add a `mirror` list (`sid`, `direction`, `egress_port`, `max_pkt_len`) and/or a `tm` list (`table` (any `tf1.tm.*`), `key`, `data`, optional `action` and `pipe`), and the loader re-adds them. Order: ports → TM → multicast → mirror → entries. Example:
+
+```json
+{"name": "refl", "program": "reflector", "pipes": [1],
+ "ports": [{"dev_port": 128}, {"dev_port": 136}],
+ "multicast": {"nodes": [{"node_id": 1, "rid": 1, "dev_ports": [128, 136]}], "groups": [{"mgid": 10, "nodes": [1]}]},
+ "tm": [{"table": "tf1.tm.port.sched_shaping", "key": {"dev_port": 136},
+         "data": {"unit": "BPS", "provisioning": "UPPER", "max_rate": 10000000, "max_burst_size": 16384}},
+        {"table": "tf1.tm.port.sched_cfg", "key": {"dev_port": 136}, "data": {"max_rate_enable": true}}],
+ "mirror": [{"sid": 5, "direction": "BOTH", "egress_port": 136, "max_pkt_len": 128}]}
+```
 
 ### `dp.py`
 
