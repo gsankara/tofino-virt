@@ -260,6 +260,57 @@ These conclusions supersede earlier conclusions where they conflict:
 
 ### Still open
 
-- Resolve the bidirectional LBNL circuit fault on FABRIC beta.
-- Attach a third VM: connector 9 is linked, but `p9` is not addressable through FABlib.
-- Repeat program-change tests on a newer SDE.
+See section 10.
+
+## 10. Tenant loader, entry-count sweep, and three UKY VMs
+
+Verified 2026-12-24 on FABRIC beta, slice `p4-virt`.
+
+### Slice: three UKY VMs
+
+The LBNL circuit was rebuilt twice in separate modifies (delete, then add). Both times it reached `Active` but still carried no frames: VM transmissions never reached connector 1. vm-lbnl and its circuit were then removed. The slice now has three UKY VMs:
+
+| VM | Host | Network | Switch port | Check |
+|---|---|---|---|---|
+| vm-uky | uky-w3 | `net-uky` (L2STS) | `p2` = connector 2, dev 136, pipe 1 | Reflected traffic, all runs |
+| vm-uky2 | uky-w1 | `net-uky2` (L2STS, 3 interfaces) | `p1` = connector 1, dev 128, pipe 1 | 2,000/2,000 reflected |
+| vm-uky3 | uky-w2 | `net-uky2` | `p1` = connector 1, dev 128, pipe 1 | 2,000/2,000 reflected |
+
+- An L2STS cannot carry two NIC_Basic interfaces from VMs on the same host, so vm-uky2 and vm-uky3 are pinned to different hosts.
+- Connector 9 (pipe 0) is still not addressable through FABlib, so every VM port is on pipe 1.
+
+### `tenantctl.py`: manifest-driven loader
+
+Each tenant is one manifest in `~/p4-virt/run/tenants/`: `{name, program, pipes, ports, entries | entries_file}`. Every `apply`, `set`, or `remove` runs one three-phase FAST transaction:
+
+1. `VERIFY_AND_WARM_INIT_BEGIN` with **every** tenant's program;
+2. for each tenant, bind its own client and re-add its `$PORT` entries and table entries (batched `entry_add`);
+3. `WARM_INIT_END` with no configuration.
+
+Validation runs before any push. It checks that pipes do not overlap, that each port lies on its tenant's pipe (`dev_port >> 7`), that no port appears twice, and that the compiled artifacts exist.
+
+### Entry-count sweep
+
+The pipe-0 tenant changed program from `kvbig` to `kvbig_v2` (65,536-entry exact table, plus one new table), carrying N entries. Downtime was measured for the pipe-1 reflector tenant with vm-uky traffic at 3 kpps.
+
+| N entries re-added | Re-add phase (B) | Downtime for the other tenant | Packets lost |
+|---:|---:|---:|---:|
+| 0 | 0.23 s | 11 ms / 11 ms / 14 ms | 34 / 33 / 43 |
+| 1,000 | 0.48 s | 14 ms | 42 |
+| 10,000 | 1.34 s | 83 ms | 249 |
+| 60,000 | 6.8–6.9 s | 11 ms / 16 ms / 11 ms | 33 / 49 / 34 |
+
+- BEGIN took 3.1 s and END 0.44–0.53 s in every run. All 60,000 entries were re-added in every 60k run.
+- **Downtime does not grow with entry count.** The old configuration keeps forwarding through BEGIN and the re-add phase, and the outage falls inside END. 7 of 8 runs lost 11–16 ms; one 10k run lost 83 ms.
+- `tenantctl.py` runs (11–16 ms typical) beat the earlier `fpc.py swap` runs (64–97 ms, section 9). One difference: `tenantctl.py` re-adds each tenant's ports through that tenant's own client. The cause is not isolated.
+
+### Shared resources
+
+- A PRE multicast group (`$pre.node` + `$pre.mgid`) was **wiped** by a FAST apply (1 → 0), as ports are. Multicast state (and, untested, mirror sessions and TM settings) must also be re-added inside the window. `tenantctl.py` does not yet do this, because its manifest entries accept integer fields only.
+
+### Still open
+
+- Extend `tenantctl.py` to re-add PRE, mirror, and TM state.
+- Attach a VM to connector 9 (pipe 0), to measure the downtime of the tenant being changed.
+- Report the LBNL beta circuit fault (reservation `0173bbe9-b041-44b5-9be2-6d471924b0a8`).
+- Repeat on a newer SDE (hitless with program change; `FAST_RECFG_QUICK`).
