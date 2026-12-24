@@ -223,18 +223,38 @@ The table measures downtime for tenant A, the tenant whose program was not chang
 | L2 | VM (UKY), pipes 0,1 | Approach 1 layout: HITLESS `reflector` → `reflector_v2`; ports re-added after END | **≥ 22.3 s** | 66,973 | **No.** Ports counted RX but sent nothing (TX 0) until a FAST reload. |
 | L2b | VM (UKY), pipes 0,1 | Same as L2, with ports replayed inside the HA window | **≥ 21.9 s** | 65,784 | **No** |
 | L2c | VM (UKY), pipes 0,1 | HITLESS restart of the same program (`reflector` → `reflector`), with port replay | **0 s** | 0 / 120,000 | Never interrupted |
+| L4 | VM (UKY), pipe 1 | Approach 2: FAST push of another program on pipe 0 (BEGIN_AND_END), then all 3 ports added in one batch with no per-port wait | **5.72 s** | 17,160 | Yes |
+| **L3** | VM (UKY), pipe 1 | Approach 2: three-phase FAST push (`alpha:0`): BEGIN, **all tenants' ports re-added inside the window**, END | **0.097 s** | 291 | Yes |
+| **L3b** | VM (UKY), pipe 1 | Same as L3 with a different pipe-0 program (`beta:0`) | **0.064 s** | 193 | Yes |
+| **L3c** | VM (UKY), pipe 1 | Repeat of L3 (`alpha:0`) | **0.085 s** | 254 | Yes |
 
 **Latency.** RTT through the switch was 21.34–21.35 ms at p50 and 21.355–21.367 ms at p99 in every run, including the runs with outages. A program change drops packets; it does not delay the packets that get through. Per-hop delay inside the switch was below the resolution of this measurement.
 
-**What the downtime means.** Any program change costs the other tenants **≥ 3.7 s** for the program reload alone. With real front-panel ports it costs **about 10.6 s**, because a FAST push removes the port configuration across the whole device. A HITLESS swap to a *changed* program reports success but leaves forwarding dead until a FAST reload. The only run with no loss was a same-program hitless restart.
+**What the downtime means.** Port configuration is lost when a FAST push takes the one-shot BEGIN_AND_END path, so the ports have to be added again afterwards. Added one at a time, that took 10.6 s; added in one batch, 5.7 s. **When the full port set (and every tenant's table entries) is re-added between BEGIN and END, the other tenants lose only 64–97 ms** (L3, L3b, L3c). A HITLESS swap to a *changed* program reports success but leaves forwarding dead until a FAST reload. The only run with no loss was a same-program hitless restart.
+
+### Loading a tenant program together with its port configuration
+
+When ports are re-added inside the FAST warm-init window instead of after it, the outage for the unchanged tenant drops from 10.57 s to under 0.1 s. Options checked on SDE 9.13.3:
+
+| Option | Result |
+|---|---|
+| Serial port add after a one-shot FAST push (`ports.py`) | 10.57 s (L1b) |
+| All ports added in one batch after the push (`ports_after.py`) | 5.72 s (L4) |
+| **Ports re-added inside the window: BEGIN → `$PORT` adds → END** (`PORT_REPLAY=... fpc.py swap ... --mode fast`) | **64–97 ms over 3 runs** (L3, L3b, L3c) |
+| `DEV_WARM_INIT_FAST_RECFG_QUICK` (fast reconfig without serdes reset) | Present in `libdriver.so`, but the BfRt gRPC `dev_init_mode` offers only `FAST_RECONFIG` and `HITLESS`. Not exposed and not tested; the in-window replay already reaches about 0.1 s. |
+
+- Table entries survive the same way. An unchanged tenant's `alpha` entry was re-added inside a FAST window while pipe 1 changed `beta` → `beta_v2`, and its count stayed 1 → 1.
+- During BEGIN (about 3 s) the old configuration keeps forwarding. The outage falls inside END, which applies the new configuration (about 0.5 s).
+
+**Recipe.** Store each tenant as {program, pipes, ports, entries}. For every change, push the complete program list with `VERIFY_AND_WARM_INIT_BEGIN` + `FAST_RECONFIG`. Re-add **all** tenants' ports and entries through their bound clients, then send `WARM_INIT_END` with no config. Each port must lie on its tenant's pipe (`pipe = dev_port >> 7`).
 
 ### Revised conclusion
 
 These conclusions supersede earlier conclusions where they conflict:
 
-- **Neither approach provides a hitless P4 program change on SDE 9.13.3.**
-- Hitless HA is truly hitless only for a **same-program restart** in these tests.
-- Approach 2's FAST push causes a **~10 s outage for other tenants here**, including port bring-up, even when changing only the other pipe.
+- **No program change is lossless on SDE 9.13.3.** Lossless HITLESS operation happens only for a same-program restart.
+- **Approach 2 with three-phase FAST and in-window replay of ports and entries changes one tenant's program at a cost of 64–97 ms to the other tenants** (about 200–300 packets at 3 kpps). This is the best result measured.
+- Without in-window replay, a FAST push costs about 10.6 s (ports added serially) or 5.7 s (ports added in one batch).
 - Approach 1's advantage reduces to **state carry-over in the control plane plus independent tenant handles**; a successful HA swap does not ensure forwarding resumes, consistent with the pktgen observation in section 7.
 - Hitless program changes would require a **newer SDE or vendor fix**.
 
