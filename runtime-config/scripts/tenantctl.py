@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Device-wide tenant configuration loader for a two-pipe Tofino-1."""
+"""Device-wide tenant configuration loader with multicast replay for a two-pipe Tofino-1."""
 import argparse
 import itertools
 import json
@@ -80,6 +80,8 @@ def validate_manifests(records, errors, check_artifacts=True):
     programs = set()
     pipe_owners = {}
     port_owners = {}
+    node_owners = {}
+    mgid_owners = {}
 
     for path, raw in records:
         fields = {"file": str(path)}
@@ -176,6 +178,130 @@ def validate_manifests(records, errors, check_artifacts=True):
                         "dev_port": dev_port, "speed": speed, "fec": fec
                     })
 
+        multicast = raw.get("multicast", {})
+        normalized_nodes = []
+        normalized_groups = []
+        local_nodes = set()
+        if not isinstance(multicast, dict):
+            invalid("multicast must be an object")
+            multicast = {}
+
+        nodes = multicast.get("nodes", [])
+        if not isinstance(nodes, list):
+            invalid("multicast nodes must be a list")
+        else:
+            for index, node in enumerate(nodes):
+                if not isinstance(node, dict):
+                    invalid("multicast node must be an object", node_index=index)
+                    continue
+                node_id = node.get("node_id")
+                rid = node.get("rid", 0)
+                dev_ports = node.get("dev_ports")
+                lag_ids = node.get("lag_ids", [])
+                good = True
+                if not integer(node_id) or node_id < 0:
+                    invalid("node_id must be a nonnegative integer",
+                            node_index=index)
+                    good = False
+                else:
+                    local_nodes.add(node_id)
+                    if node_id in node_owners:
+                        invalid("node_id appears more than once",
+                                node_id=node_id, owner=node_owners[node_id])
+                        good = False
+                    else:
+                        node_owners[node_id] = name
+                if not integer(rid) or rid < 0:
+                    invalid("rid must be a nonnegative integer",
+                            node_index=index)
+                    good = False
+                for field, values in (("dev_ports", dev_ports),
+                                      ("lag_ids", lag_ids)):
+                    if not isinstance(values, list):
+                        invalid("multicast node %s must be a list" % field,
+                                node_index=index)
+                        good = False
+                        continue
+                    for value in values:
+                        if not integer(value) or value < 0:
+                            invalid("multicast node %s must contain nonnegative integers"
+                                    % field, node_index=index)
+                            good = False
+                        elif field == "dev_ports" and (value >> 7) not in valid_pipes:
+                            invalid("multicast port's pipe is not assigned to its tenant",
+                                    dev_port=value, node_index=index)
+                            good = False
+                if good:
+                    normalized_nodes.append({
+                        "node_id": node_id, "rid": rid,
+                        "dev_ports": dev_ports, "lag_ids": lag_ids,
+                    })
+
+        groups = multicast.get("groups", [])
+        if not isinstance(groups, list):
+            invalid("multicast groups must be a list")
+        else:
+            for index, group in enumerate(groups):
+                if not isinstance(group, dict):
+                    invalid("multicast group must be an object",
+                            group_index=index)
+                    continue
+                mgid = group.get("mgid")
+                node_ids = group.get("nodes")
+                good = True
+                if not integer(mgid) or not 1 <= mgid <= 65535:
+                    invalid("mgid must be an integer in 1..65535",
+                            group_index=index)
+                    good = False
+                else:
+                    if mgid in mgid_owners:
+                        invalid("mgid appears more than once",
+                                mgid=mgid, owner=mgid_owners[mgid])
+                        good = False
+                    else:
+                        mgid_owners[mgid] = name
+                if not isinstance(node_ids, list):
+                    invalid("multicast group nodes must be a list",
+                            group_index=index)
+                    good = False
+                else:
+                    for node_id in node_ids:
+                        if not integer(node_id) or node_id < 0:
+                            invalid("multicast group nodes must contain nonnegative integers",
+                                    group_index=index)
+                            good = False
+                        elif node_id not in local_nodes:
+                            invalid("multicast group node must be defined in the same tenant",
+                                    node_id=node_id, group_index=index)
+                            good = False
+                node_count = len(node_ids) if isinstance(node_ids, list) else 0
+                xid_valid = group.get("xid_valid", [False] * node_count)
+                xids = group.get("xids", [0] * node_count)
+                for field, values in (("xid_valid", xid_valid), ("xids", xids)):
+                    if not isinstance(values, list):
+                        invalid("multicast group %s must be a list" % field,
+                                group_index=index)
+                        good = False
+                        continue
+                    if isinstance(node_ids, list) and len(values) != node_count:
+                        invalid("multicast group %s must have the same length as nodes"
+                                % field, group_index=index)
+                        good = False
+                    if field == "xid_valid":
+                        if any(not isinstance(value, bool) for value in values):
+                            invalid("xid_valid must contain bool values",
+                                    group_index=index)
+                            good = False
+                    elif any(not integer(value) or value < 0 for value in values):
+                        invalid("xids must contain nonnegative integers",
+                                group_index=index)
+                        good = False
+                if good:
+                    normalized_groups.append({
+                        "mgid": mgid, "nodes": node_ids,
+                        "xid_valid": xid_valid, "xids": xids,
+                    })
+
         combined_entries = []
         if not isinstance(entries, list):
             invalid("entries must be a list")
@@ -240,6 +366,9 @@ def validate_manifests(records, errors, check_artifacts=True):
                 "program": program,
                 "pipes": valid_pipes,
                 "ports": normalized_ports,
+                "multicast": {
+                    "nodes": normalized_nodes, "groups": normalized_groups,
+                },
                 "entries": normalized_entries,
             })
 
@@ -278,6 +407,8 @@ def new_report(op, tenants):
         "per_tenant": {
             tenant["name"]: {
                 "ports_added": 0,
+                "mc_nodes_added": 0,
+                "mc_groups_added": 0,
                 "entries_attempted": 0,
                 "entries_added": 0,
                 "entries_failed": 0,
@@ -383,6 +514,56 @@ def replay_tenant(tenant, batch_size, counts, errors):
                                    tenant=tenant["name"],
                                    program=tenant["program"],
                                    dev_port=port["dev_port"])
+
+        multicast = tenant["multicast"]
+        if multicast["nodes"] or multicast["groups"]:
+            try:
+                node_table = info.table_get("$pre.node")
+                mgid_table = info.table_get("$pre.mgid")
+            except Exception as exc:
+                errors.add("B", "pre-table", exc,
+                           tenant=tenant["name"], program=tenant["program"])
+            else:
+                for node in multicast["nodes"]:
+                    try:
+                        key = node_table.make_key([
+                            fpc.gc.KeyTuple("$MULTICAST_NODE_ID", node["node_id"])
+                        ])
+                        data = node_table.make_data([
+                            fpc.gc.DataTuple("$MULTICAST_RID", node["rid"]),
+                            fpc.gc.DataTuple("$MULTICAST_LAG_ID",
+                                             int_arr_val=node["lag_ids"]),
+                            fpc.gc.DataTuple("$DEV_PORT",
+                                             int_arr_val=node["dev_ports"]),
+                        ])
+                        node_table.entry_add(target, [key], [data])
+                        counts["mc_nodes_added"] += 1
+                    except Exception as exc:
+                        errors.add("B", "pre_node_add", exc,
+                                   tenant=tenant["name"],
+                                   program=tenant["program"],
+                                   node_id=node["node_id"])
+
+                for group in multicast["groups"]:
+                    try:
+                        key = mgid_table.make_key([
+                            fpc.gc.KeyTuple("$MGID", group["mgid"])
+                        ])
+                        data = mgid_table.make_data([
+                            fpc.gc.DataTuple("$MULTICAST_NODE_ID",
+                                             int_arr_val=group["nodes"]),
+                            fpc.gc.DataTuple("$MULTICAST_NODE_L1_XID_VALID",
+                                             bool_arr_val=group["xid_valid"]),
+                            fpc.gc.DataTuple("$MULTICAST_NODE_L1_XID",
+                                             int_arr_val=group["xids"]),
+                        ])
+                        mgid_table.entry_add(target, [key], [data])
+                        counts["mc_groups_added"] += 1
+                    except Exception as exc:
+                        errors.add("B", "pre_mgid_add", exc,
+                                   tenant=tenant["name"],
+                                   program=tenant["program"],
+                                   mgid=group["mgid"])
 
         add_entries(info, target, tenant, batch_size, counts, errors)
     except Exception as exc:
@@ -500,7 +681,7 @@ def apply_all(op, tenants, batch_size, errors, started):
 def parser():
     argument_parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="FAST reloads wipe all ports and entries; every apply replays all tenants.",
+        epilog="FAST reloads wipe all ports, multicast (PRE) state, and entries; every apply replays all tenants.",
     )
     commands = argument_parser.add_subparsers(dest="op", required=True)
     commands.add_parser("show", help="show manifest summaries")
@@ -605,6 +786,8 @@ def run(args):
                         "program": tenant["program"],
                         "pipes": tenant["pipes"],
                         "ports": tenant["ports"],
+                        "mc_nodes": len(tenant["multicast"]["nodes"]),
+                        "mc_groups": len(tenant["multicast"]["groups"]),
                         "entry_count": len(tenant["entries"]),
                     }
                     for tenant in tenants

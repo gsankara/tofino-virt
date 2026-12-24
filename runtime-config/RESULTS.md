@@ -91,7 +91,7 @@ The practical choices are:
 ## 5. Open items / next experiments
 
 1. **Dataplane continuity** (partly done, see §7): use Tofino pktgen on pipe 0 and sample `alpha`’s direct counter during a pipe-1 change. No traffic source was available for these tests; an earlier STAR attempt was blocked by physical ports being down.
-2. **Device-global resources:** test tenant interactions involving ports, PRE/multicast, mirror, and TM under approach 2. Isolation of these resources is untested.
+2. **Device-global resources:** ports and PRE/multicast are wiped by FAST and must be re-added inside the window (sections 9–10). Mirror and TM are still untested.
 3. **Newer SDE:** repeat split-pipe controls and upgrades on versions later than 9.13.3.
 4. **Actual consolidated upgrade:** repeat H3-style replay with the merged multi-tenant program, verifying every tenant’s state and packet continuity.
 
@@ -306,11 +306,30 @@ The pipe-0 tenant changed program from `kvbig` to `kvbig_v2` (65,536-entry exact
 
 ### Shared resources
 
-- A PRE multicast group (`$pre.node` + `$pre.mgid`) was **wiped** by a FAST apply (1 → 0), as ports are. Multicast state (and, untested, mirror sessions and TM settings) must also be re-added inside the window. `tenantctl.py` does not yet do this, because its manifest entries accept integer fields only.
+- A PRE multicast group (`$pre.node` + `$pre.mgid`) was **wiped** by a FAST apply (1 → 0), as ports are. Mirror sessions and TM settings are untested.
+
+### Multicast re-add in `tenantctl.py`
+
+Manifests take an optional `multicast` field: `{"nodes": [{node_id, rid, dev_ports, lag_ids}], "groups": [{mgid, nodes, xid_valid, xids}]}`. Inside the window the loader re-adds each tenant's ports, then its PRE nodes, then its groups (groups reference nodes), then its table entries.
+
+PRE is device-global, so validation also checks that:
+- node IDs and MGIDs are unique across tenants;
+- every replicated `dev_port` lies on the tenant's own pipes;
+- every group refers only to nodes of its own tenant.
+
+| Check | Result |
+|---|---|
+| `refl` tenant with node 1 → dev ports 128,136 and MGID 10; `set` | OK; PRE count 0 → 1 node / 1 group |
+| Second FAST `apply` | PRE still 1 / 1 |
+| Conflicting manifest (`big` reusing node 1 and MGID 10, replicating to pipe-1 port 128) | Refused before any push; all three errors reported |
+| Downtime for `refl` while `big` changes `kvbig` → `kvbig_v2`, multicast present, 0 entries | 11 ms (33 packets); PRE 1 / 1 afterwards |
+| Same with 60,000 entries | 65 ms (194 packets); PRE 1 / 1 afterwards |
+
+Replication through the restored groups was not exercised with traffic, because the reflector program does not set `mcast_grp`.
 
 ### Still open
 
-- Extend `tenantctl.py` to re-add PRE, mirror, and TM state.
+- Extend `tenantctl.py` to re-add mirror and TM state (PRE multicast is done), and test replication with a multicast-forwarding program.
 - Attach a VM to connector 9 (pipe 0), to measure the downtime of the tenant being changed.
 - Report the LBNL beta circuit fault (reservation `0173bbe9-b041-44b5-9be2-6d471924b0a8`).
 - Repeat on a newer SDE (hitless with program change; `FAST_RECFG_QUICK`).
