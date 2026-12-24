@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Device-wide tenant configuration loader with multicast replay for a two-pipe Tofino-1."""
+"""Device-wide tenant loader re-adding ports, TM, multicast, mirror and entries inside FAST warm init for a two-pipe Tofino-1."""
 import argparse
 import itertools
 import json
@@ -82,6 +82,8 @@ def validate_manifests(records, errors, check_artifacts=True):
     port_owners = {}
     node_owners = {}
     mgid_owners = {}
+    mirror_owners = {}
+    tm_owners = {}
 
     for path, raw in records:
         fields = {"file": str(path)}
@@ -177,6 +179,147 @@ def validate_manifests(records, errors, check_artifacts=True):
                     normalized_ports.append({
                         "dev_port": dev_port, "speed": speed, "fec": fec
                     })
+
+        tm = raw.get("tm", [])
+        normalized_tm = []
+        if not isinstance(tm, list):
+            invalid("tm must be a list")
+        else:
+            for index, item in enumerate(tm):
+                if not isinstance(item, dict):
+                    invalid("tm item must be an object", tm_index=index)
+                    continue
+                table_name = item.get("table")
+                key = item.get("key")
+                data = item.get("data")
+                good = True
+                if not isinstance(table_name, str) or not table_name.startswith("tf1.tm."):
+                    invalid("tm table must start with tf1.tm.", tm_index=index)
+                    good = False
+                if not isinstance(key, dict) or not key:
+                    invalid("tm key must be a nonempty dictionary",
+                            tm_index=index)
+                    good = False
+                else:
+                    if any(not isinstance(field, str) or not integer(value)
+                           or value < 0 for field, value in key.items()):
+                        invalid("tm key must map field strings to nonnegative integers",
+                                tm_index=index)
+                        good = False
+                    dev_port = key.get("dev_port")
+                    if "dev_port" in key:
+                        if integer(dev_port) and dev_port >= 0:
+                            if (dev_port >> 7) not in valid_pipes:
+                                invalid("tm port's pipe is not assigned to its tenant",
+                                        dev_port=dev_port, tm_index=index)
+                                good = False
+                    elif "pipe" not in item:
+                        invalid("tm pipe is required when key has no dev_port",
+                                tm_index=index)
+                        good = False
+                if not isinstance(data, dict) or not data:
+                    invalid("tm data must be a nonempty dictionary",
+                            tm_index=index)
+                    good = False
+                elif any(
+                        not isinstance(field, str) or not (
+                            isinstance(value, (bool, str))
+                            or (integer(value) and value >= 0)
+                        ) for field, value in data.items()):
+                    invalid("tm data must map field strings to nonnegative integers, bools or strings",
+                            tm_index=index)
+                    good = False
+                if "action" in item and not isinstance(item["action"], str):
+                    invalid("tm action must be a string", tm_index=index)
+                    good = False
+                if "pipe" in item:
+                    pipe = item["pipe"]
+                    if not integer(pipe) or pipe < 0:
+                        invalid("tm pipe must be a nonnegative integer",
+                                tm_index=index)
+                        good = False
+                    elif pipe not in valid_pipes:
+                        invalid("tm pipe is not assigned to its tenant",
+                                pipe=pipe, tm_index=index)
+                        good = False
+                if good:
+                    identity = (
+                        table_name, tuple(sorted(key.items())), item.get("pipe")
+                    )
+                    if identity in tm_owners and tm_owners[identity] != name:
+                        invalid("tm setting assigned to more than one tenant",
+                                table=table_name, key=key, pipe=item.get("pipe"),
+                                owner=tm_owners[identity], tm_index=index)
+                        good = False
+                    else:
+                        tm_owners[identity] = name
+                if good:
+                    normalized = {
+                        "table": table_name, "key": key, "data": data,
+                    }
+                    for field in ("action", "pipe"):
+                        if field in item:
+                            normalized[field] = item[field]
+                    normalized_tm.append(normalized)
+
+        mirror = raw.get("mirror", [])
+        normalized_mirror = []
+        if not isinstance(mirror, list):
+            invalid("mirror must be a list")
+        else:
+            for index, session in enumerate(mirror):
+                if not isinstance(session, dict):
+                    invalid("mirror session must be an object",
+                            mirror_index=index)
+                    continue
+                sid = session.get("sid")
+                direction = session.get("direction", "BOTH")
+                egress_port = session.get("egress_port")
+                max_pkt_len = session.get("max_pkt_len", 16384)
+                good = True
+                if not integer(sid) or not 1 <= sid <= 1015:
+                    invalid("mirror sid must be an integer in 1..1015",
+                            mirror_index=index)
+                    good = False
+                else:
+                    if sid in mirror_owners:
+                        invalid("mirror sid appears more than once",
+                                sid=sid, owner=mirror_owners[sid],
+                                mirror_index=index)
+                        good = False
+                    else:
+                        mirror_owners[sid] = name
+                if not isinstance(direction, str) or direction not in (
+                        "INGRESS", "EGRESS", "BOTH"):
+                    invalid("mirror direction must be INGRESS, EGRESS or BOTH",
+                            mirror_index=index)
+                    good = False
+                if not integer(egress_port) or egress_port < 0:
+                    invalid("mirror egress_port must be a nonnegative integer",
+                            mirror_index=index)
+                    good = False
+                elif (egress_port >> 7) not in valid_pipes:
+                    invalid("mirror port's pipe is not assigned to its tenant",
+                            egress_port=egress_port, mirror_index=index)
+                    good = False
+                if not integer(max_pkt_len) or max_pkt_len < 0:
+                    invalid("mirror max_pkt_len must be a nonnegative integer",
+                            mirror_index=index)
+                    good = False
+                if "egress_port_queue" in session:
+                    queue = session["egress_port_queue"]
+                    if not integer(queue) or queue < 0:
+                        invalid("mirror egress_port_queue must be a nonnegative integer",
+                                mirror_index=index)
+                        good = False
+                if good:
+                    normalized = {
+                        "sid": sid, "direction": direction,
+                        "egress_port": egress_port, "max_pkt_len": max_pkt_len,
+                    }
+                    if "egress_port_queue" in session:
+                        normalized["egress_port_queue"] = session["egress_port_queue"]
+                    normalized_mirror.append(normalized)
 
         multicast = raw.get("multicast", {})
         normalized_nodes = []
@@ -366,9 +509,11 @@ def validate_manifests(records, errors, check_artifacts=True):
                 "program": program,
                 "pipes": valid_pipes,
                 "ports": normalized_ports,
+                "tm": normalized_tm,
                 "multicast": {
                     "nodes": normalized_nodes, "groups": normalized_groups,
                 },
+                "mirror": normalized_mirror,
                 "entries": normalized_entries,
             })
 
@@ -407,8 +552,10 @@ def new_report(op, tenants):
         "per_tenant": {
             tenant["name"]: {
                 "ports_added": 0,
+                "tm_mods": 0,
                 "mc_nodes_added": 0,
                 "mc_groups_added": 0,
+                "mirror_added": 0,
                 "entries_attempted": 0,
                 "entries_added": 0,
                 "entries_failed": 0,
@@ -515,6 +662,39 @@ def replay_tenant(tenant, batch_size, counts, errors):
                                    program=tenant["program"],
                                    dev_port=port["dev_port"])
 
+        for item in tenant["tm"]:
+            try:
+                tm_table = info.table_get(item["table"])
+            except Exception as exc:
+                errors.add("B", "tm-table", exc,
+                           tenant=tenant["name"], program=tenant["program"],
+                           table=item["table"])
+                continue
+            try:
+                key = tm_table.make_key(fpc.key_tuples(item["key"]))
+                tuples = []
+                for field, value in item["data"].items():
+                    if isinstance(value, bool):
+                        tuples.append(fpc.gc.DataTuple(field, bool_val=value))
+                    elif isinstance(value, str):
+                        tuples.append(fpc.gc.DataTuple(field, str_val=value))
+                    else:
+                        tuples.append(fpc.gc.DataTuple(field, value))
+                if "action" in item:
+                    data = tm_table.make_data(tuples, item["action"])
+                else:
+                    data = tm_table.make_data(tuples)
+                tm_target = (
+                    fpc.gc.Target(device_id=0, pipe_id=item["pipe"])
+                    if "pipe" in item else target
+                )
+                tm_table.entry_mod(tm_target, [key], [data])
+                counts["tm_mods"] += 1
+            except Exception as exc:
+                errors.add("B", "tm_mod", exc,
+                           tenant=tenant["name"], program=tenant["program"],
+                           table=item["table"])
+
         multicast = tenant["multicast"]
         if multicast["nodes"] or multicast["groups"]:
             try:
@@ -564,6 +744,43 @@ def replay_tenant(tenant, batch_size, counts, errors):
                                    tenant=tenant["name"],
                                    program=tenant["program"],
                                    mgid=group["mgid"])
+
+        if tenant["mirror"]:
+            try:
+                mirror_table = info.table_get("$mirror.cfg")
+            except Exception as exc:
+                errors.add("B", "mirror-table", exc,
+                           tenant=tenant["name"], program=tenant["program"])
+            else:
+                for session in tenant["mirror"]:
+                    try:
+                        key = mirror_table.make_key([
+                            fpc.gc.KeyTuple("$sid", session["sid"])
+                        ])
+                        tuples = [
+                            fpc.gc.DataTuple("$direction",
+                                             str_val=session["direction"]),
+                            fpc.gc.DataTuple("$session_enable", bool_val=True),
+                            fpc.gc.DataTuple("$ucast_egress_port",
+                                             session["egress_port"]),
+                            fpc.gc.DataTuple("$ucast_egress_port_valid",
+                                             bool_val=True),
+                            fpc.gc.DataTuple("$max_pkt_len",
+                                             session["max_pkt_len"]),
+                        ]
+                        if "egress_port_queue" in session:
+                            tuples.append(fpc.gc.DataTuple(
+                                "$egress_port_queue",
+                                session["egress_port_queue"],
+                            ))
+                        data = mirror_table.make_data(tuples, "$normal")
+                        mirror_table.entry_add(target, [key], [data])
+                        counts["mirror_added"] += 1
+                    except Exception as exc:
+                        errors.add("B", "mirror_add", exc,
+                                   tenant=tenant["name"],
+                                   program=tenant["program"],
+                                   sid=session["sid"])
 
         add_entries(info, target, tenant, batch_size, counts, errors)
     except Exception as exc:
@@ -681,7 +898,7 @@ def apply_all(op, tenants, batch_size, errors, started):
 def parser():
     argument_parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="FAST reloads wipe all ports, multicast (PRE) state, and entries; every apply replays all tenants.",
+        epilog="FAST reloads wipe all ports, multicast (PRE) state, mirror sessions and entries, and reset TM settings; every apply re-adds ports, TM settings, multicast, mirror and entries for all tenants inside warm init. TM settings for ports not listed in any manifest are not restored.",
     )
     commands = argument_parser.add_subparsers(dest="op", required=True)
     commands.add_parser("show", help="show manifest summaries")
@@ -788,6 +1005,8 @@ def run(args):
                         "ports": tenant["ports"],
                         "mc_nodes": len(tenant["multicast"]["nodes"]),
                         "mc_groups": len(tenant["multicast"]["groups"]),
+                        "tm_items": len(tenant["tm"]),
+                        "mirror_sessions": len(tenant["mirror"]),
                         "entry_count": len(tenant["entries"]),
                     }
                     for tenant in tenants

@@ -327,9 +327,34 @@ PRE is device-global, so validation also checks that:
 
 Replication through the restored groups was not exercised with traffic, because the reflector program does not set `mcast_grp`.
 
+### Mirror and TM re-add in `tenantctl.py`
+
+A FAST apply also wipes mirror sessions and resets TM settings. A mirror session (`$mirror.cfg` sid 5 → dev 136) went from present to absent. A port shaper (`tf1.tm.port.sched_shaping` dev 136 at 10 Gb/s, plus `tf1.tm.port.sched_cfg.max_rate_enable`) returned to the 100G default with shaping disabled.
+
+Manifests now take two more optional fields:
+- `mirror`: `[{sid, direction, egress_port, max_pkt_len, egress_port_queue}]`, added to `$mirror.cfg` with action `$normal`.
+- `tm`: `[{table, key, data, action?, pipe?}]` for any `tf1.tm.*` table. These tables are modify-only, so the loader uses `entry_mod`. A `pipe` target is required for tables not keyed by `dev_port`, such as the `pg_id`-keyed queue tables.
+
+Order inside the window: ports → TM → multicast → mirror → table entries.
+
+Validation also checks that:
+- mirror session IDs are unique across tenants;
+- mirror egress ports, TM `dev_port` keys and TM `pipe` targets lie on the tenant's own pipes;
+- no TM setting is claimed by two tenants.
+
+| Check | Result |
+|---|---|
+| `set` with 2 TM mods, 1 multicast group, 1 mirror session | OK; all read back correctly |
+| Second FAST `apply` | Mirror, shaper (10 Gb/s, enabled) and multicast all still present |
+| Conflicting manifest (TM on another tenant's port, pipe-less queue table, reused mirror sid) | Refused before any push; all three errors reported |
+| Other-tenant downtime during a program change, full state present, 0 entries | 31 ms (92 packets) |
+| Same with 60,000 entries | 14 ms (43 packets); all state intact afterwards |
+
+The restored mirror session and shaper were checked by read-back, not by traffic. TM settings for ports not listed in any manifest are not restored by design; they return to defaults on every apply.
+
 ### Still open
 
-- Extend `tenantctl.py` to re-add mirror and TM state (PRE multicast is done), and test replication with a multicast-forwarding program.
+- Verify restored multicast, mirror and shaping with traffic (needs programs that set `mcast_grp` and mirror, and a rate test for the shaper). Ports, TM, multicast and mirror are all re-added by `tenantctl.py`.
 - Attach a VM to connector 9 (pipe 0), to measure the downtime of the tenant being changed.
 - Report the LBNL beta circuit fault (reservation `0173bbe9-b041-44b5-9be2-6d471924b0a8`).
 - Repeat on a newer SDE (hitless with program change; `FAST_RECFG_QUICK`).
