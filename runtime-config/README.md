@@ -15,7 +15,7 @@
 - **The single-program, whole-device layout used by consolidation supports hitless replay**, including tested upgrades with stable table handles. A full merged multi-tenant hitless upgrade remains untested.
 - **Consolidated tenant handle spaces are independent:** each tenant pipeline has its own `context.json`; changing only one tenant left the other tenant’s handles unchanged. A tenant’s own edit can still renumber its tables.
 - Dataplane downtime for the unchanged tenant: a FAST push costs **3.67 s** with on-switch pktgen and **10.57 s** with real VM traffic, because ports must be brought back up. A HITLESS swap to a changed program leaves forwarding dead until a FAST reload. A HITLESS same-program restart lost **0/120,000** packets. See the downtime table in [RESULTS.md](RESULTS.md) §9.
-- **Best measured:** a three-phase FAST push that re-adds all tenants' ports and entries between BEGIN and END costs the other tenants **64–97 ms** (`PORT_REPLAY=128,136,60 fpc.py swap <all specs> --mode fast`).
+- **Best measured:** `tenantctl.py`, a three-phase FAST push that re-adds all tenants' ports and entries between BEGIN and END, costs the other tenants **11–16 ms** in 7 of 8 runs (83 ms once), independent of entry count up to 60k.
 
 - **Real traffic through FABRIC VMs (§9):** a FAST push changing only pipe 0 cost the pipe-1 tenant a **10.6 s** outage (the push also deletes all port configuration). A hitless upgrade that **changes** the program leaves the dataplane not forwarding until a FAST reload. A hitless **same-program** restart lost **0 of 120,000** packets. **Neither approach gives a hitless program change on SDE 9.13.3.**
 
@@ -93,6 +93,20 @@ Run from `~/p4-virt/scripts` inside the SDE environment.
 | `clear-state` | Clear the persistent replay log, not hardware entries. |
 
 Pipe lists use commas, for example `alpha:0,1`. Replay uses each program’s own bound client; saved `beta` entries can replay into `beta_v2`.
+
+### `tenantctl.py` (recommended)
+
+Manifest-driven loader: one JSON per tenant in `~/p4-virt/run/tenants/` (`name`, `program`, `pipes`, `ports`, `entries` or `entries_file`). Every change re-pushes all tenants in one three-phase FAST transaction, re-adding every tenant's ports and entries between BEGIN and END. The other tenants lose 11–16 ms (typical, up to 60k entries); see RESULTS §10.
+
+| Subcommand | Description |
+|---|---|
+| `show` / `validate` | Summarize or validate manifests (pipe overlap, port-to-pipe, artifacts) |
+| `apply [--batch N]` | Push all tenants |
+| `set <file.json>` | Add or replace one tenant, then push all |
+| `remove <name>` | Remove one tenant, then push the rest |
+| `gen-entries <out> ...` | Generate N exact-match entries for testing |
+
+Multicast (PRE) state is also wiped by FAST and is not yet re-added.
 
 ### `dp.py`
 
