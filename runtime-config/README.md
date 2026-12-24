@@ -14,7 +14,7 @@
 - **Split-pipe hitless fails**, including an identical-program reload with replay.
 - **The single-program, whole-device layout used by consolidation supports hitless replay**, including tested upgrades with stable table handles. A full merged multi-tenant hitless upgrade remains untested.
 - **Consolidated tenant handle spaces are independent:** each tenant pipeline has its own `context.json`; changing only one tenant left the other tenant’s handles unchanged. A tenant’s own edit can still renumber its tables.
-- Dataplane testing found a multi-second outage for the unchanged tenant during a split-pipe FAST push. Forwarding occurred during a successful single-program hitless swap, but continuous and post-swap forwarding remain unverified.
+- Dataplane downtime for the unchanged tenant: a FAST push costs **3.67 s** with on-switch pktgen and **10.57 s** with real VM traffic, because ports must be brought back up. A HITLESS swap to a changed program leaves forwarding dead until a FAST reload. A HITLESS same-program restart lost **0/120,000** packets. See the downtime table in [RESULTS.md](RESULTS.md) §9.
 
 - **Real traffic through FABRIC VMs (§9):** a FAST push changing only pipe 0 cost the pipe-1 tenant a **10.6 s** outage (the push also deletes all port configuration). A hitless upgrade that **changes** the program leaves the dataplane not forwarding until a FAST reload. A hitless **same-program** restart lost **0 of 120,000** packets. **Neither approach gives a hitless program change on SDE 9.13.3.**
 

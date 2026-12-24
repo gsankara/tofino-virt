@@ -206,6 +206,28 @@ Mapping verified with `$PORT_HDL_INFO` and traffic:
 | L2b | Approach 1: one reflector program on both pipes | HITLESS → `reflector_v2`; ports replayed inside HA window (`PORT_REPLAY`) | 3.89 s; swap OK | 54.8% of run lost / gap through run end | Ports up, but forwarding never resumed |
 | L2c | Approach 1: one reflector program on both pipes | HITLESS, same program (`reflector` → `reflector`); ports replayed inside HA window | 3.77 s | 0/120,000 / no gap | Hitless same-program restart |
 
+### Packet-loss downtime for the unchanged tenant
+
+The table measures downtime for tenant A, the tenant whose program was not changed. Each run had exactly one gap, and no packets were lost outside it.
+
+- **VM runs** measure the reflected UKY traffic, at 3,000 pps (resolution about 0.33 ms), over 25 s for L1 and 40 s for the other runs.
+- **pktgen runs** come from section 7: on-switch pktgen at 100 kpps, measured with tenant A's direct counter.
+- A "≥" value means the gap was still open when the run ended.
+
+| Run | Source | Change | Downtime | Packets lost | Recovered? |
+|---|---|---|---|---|---|
+| d1 | pktgen, pipe 0 | Approach 2: FAST push of another program on pipe 1 | **3.67 s** | ~367,000 | Yes. No front-panel ports were involved, so this is the program reload alone. |
+| L1 | VM (UKY), pipe 1 | Approach 2: FAST push on pipe 0; ports restored trying RS FEC first | **≥ 7.4 s** | 22,064 | Not within the window |
+| L1b | VM (UKY), pipe 1 | Approach 2: FAST push on pipe 0; ports restored with FEC NONE | **10.57 s** | 31,695 | Yes. 3.57 s reload, then about 5 s per port to bring ports back up. |
+| d2 | pktgen, pipes 0,1 | Approach 1 layout: HITLESS `alpha` → `alpha_v2b` with replay | About 0.88 s of traffic forwarded during the swap, then pktgen stopped | n/a | Only after a FAST reload |
+| L2 | VM (UKY), pipes 0,1 | Approach 1 layout: HITLESS `reflector` → `reflector_v2`; ports re-added after END | **≥ 22.3 s** | 66,973 | **No.** Ports counted RX but sent nothing (TX 0) until a FAST reload. |
+| L2b | VM (UKY), pipes 0,1 | Same as L2, with ports replayed inside the HA window | **≥ 21.9 s** | 65,784 | **No** |
+| L2c | VM (UKY), pipes 0,1 | HITLESS restart of the same program (`reflector` → `reflector`), with port replay | **0 s** | 0 / 120,000 | Never interrupted |
+
+**Latency.** RTT through the switch was 21.34–21.35 ms at p50 and 21.355–21.367 ms at p99 in every run, including the runs with outages. A program change drops packets; it does not delay the packets that get through. Per-hop delay inside the switch was below the resolution of this measurement.
+
+**What the downtime means.** Any program change costs the other tenants **≥ 3.7 s** for the program reload alone. With real front-panel ports it costs **about 10.6 s**, because a FAST push removes the port configuration across the whole device. A HITLESS swap to a *changed* program reports success but leaves forwarding dead until a FAST reload. The only run with no loss was a same-program hitless restart.
+
 ### Revised conclusion
 
 These conclusions supersede earlier conclusions where they conflict:
